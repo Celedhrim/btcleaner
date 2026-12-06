@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Celedhrim/btcleaner/pkg/models"
@@ -18,6 +20,8 @@ type Client struct {
 	username string
 	password string
 	client   *http.Client
+
+	sessionMu sync.RWMutex
 	sessionID string
 }
 
@@ -47,6 +51,10 @@ type RPCResponse struct {
 
 // doRequest performs an RPC request
 func (c *Client) doRequest(req *RPCRequest) (*RPCResponse, error) {
+	return c.doRequestWithRetry(req, true)
+}
+
+func (c *Client) doRequestWithRetry(req *RPCRequest, retryOnConflict bool) (*RPCResponse, error) {
 	jsonData, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -61,8 +69,11 @@ func (c *Client) doRequest(req *RPCRequest) (*RPCResponse, error) {
 	if c.username != "" {
 		httpReq.SetBasicAuth(c.username, c.password)
 	}
-	if c.sessionID != "" {
-		httpReq.Header.Set("X-Transmission-Session-Id", c.sessionID)
+	c.sessionMu.RLock()
+	sessionID := c.sessionID
+	c.sessionMu.RUnlock()
+	if sessionID != "" {
+		httpReq.Header.Set("X-Transmission-Session-Id", sessionID)
 	}
 
 	resp, err := c.client.Do(httpReq)
@@ -72,9 +83,11 @@ func (c *Client) doRequest(req *RPCRequest) (*RPCResponse, error) {
 	defer resp.Body.Close()
 
 	// Handle 409 Conflict (session ID required)
-	if resp.StatusCode == 409 {
+	if resp.StatusCode == http.StatusConflict && retryOnConflict {
+		c.sessionMu.Lock()
 		c.sessionID = resp.Header.Get("X-Transmission-Session-Id")
-		return c.doRequest(req) // Retry with session ID
+		c.sessionMu.Unlock()
+		return c.doRequestWithRetry(req, false)
 	}
 
 	if resp.StatusCode != 200 {
@@ -174,6 +187,7 @@ func (c *Client) GetTorrents() ([]models.Torrent, error) {
 				"trackers",
 				"status",
 				"percentDone",
+				"isPrivate",
 			},
 		},
 	}
@@ -216,8 +230,11 @@ func (c *Client) GetTorrents() ([]models.Torrent, error) {
 			}
 		}
 
-		// Normalize tracker
-		torrent.NormalizedTracker = normalizeTracker(torrent.Trackers)
+		// isPrivate reflects the "private" flag of the .torrent info dict, set by private trackers
+		isPrivate, hasPrivateFlag := torrentMap["isPrivate"].(bool)
+		torrent.IsPrivate = isPrivate
+
+		torrent.NormalizedTracker = normalizeTracker(torrent.Trackers, isPrivate, hasPrivateFlag)
 
 		torrents = append(torrents, torrent)
 	}
@@ -226,33 +243,31 @@ func (c *Client) GetTorrents() ([]models.Torrent, error) {
 }
 
 // normalizeTracker normalizes tracker URLs to a common name
-func normalizeTracker(trackers []string) string {
+// Private torrents are grouped by the domain of their first (primary) tracker,
+// even when they list backup announce URLs. Public torrents are grouped as
+// "public-tracker". If the private flag is unavailable, fall back to the
+// tracker-count heuristic.
+func normalizeTracker(trackers []string, isPrivate, hasPrivateFlag bool) string {
 	if len(trackers) == 0 {
 		return "unknown"
 	}
 
-	// If multiple trackers, likely a public tracker
-	if len(trackers) > 1 {
+	if hasPrivateFlag {
+		if !isPrivate {
+			return "public-tracker"
+		}
+	} else if len(trackers) > 1 {
 		return "public-tracker"
 	}
 
-	// Extract domain from tracker URL
-	tracker := trackers[0]
-	
-	// Remove protocol
-	tracker = strings.TrimPrefix(tracker, "http://")
-	tracker = strings.TrimPrefix(tracker, "https://")
-	tracker = strings.TrimPrefix(tracker, "udp://")
-	
-	// Extract domain (before first /)
-	parts := strings.Split(tracker, "/")
-	if len(parts) > 0 {
-		domain := parts[0]
-		// Remove port
-		domain = strings.Split(domain, ":")[0]
-		return domain
-	}
+	return trackerDomain(trackers[0])
+}
 
+// trackerDomain extracts the host (without port) from a tracker announce URL
+func trackerDomain(announce string) string {
+	if u, err := url.Parse(announce); err == nil && u.Hostname() != "" {
+		return strings.ToLower(u.Hostname())
+	}
 	return "unknown"
 }
 

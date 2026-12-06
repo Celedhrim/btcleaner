@@ -93,7 +93,7 @@ func (c *Cleaner) Run() (*CleanupResult, error) {
 	c.logger.Infof("Found %d torrents", len(torrents))
 
 	// Select torrents to remove
-	toRemove, err := c.selectTorrentsToRemove(torrents, spaceNeeded)
+	toRemove, err := c.selectTorrentsToRemove(torrents, spaceNeeded, true)
 	if err != nil {
 		return nil, err
 	}
@@ -150,8 +150,9 @@ func (c *Cleaner) Run() (*CleanupResult, error) {
 	return result, nil
 }
 
-// selectTorrentsToRemove selects torrents to remove based on age while respecting tracker minimums
-func (c *Cleaner) selectTorrentsToRemove(torrents []models.Torrent, spaceNeeded int64) ([]models.Torrent, error) {
+// selectTorrentsToRemove selects torrents to remove based on age while respecting tracker minimums.
+// verbose enables selection logging; it is disabled for read-only previews (dashboard polling).
+func (c *Cleaner) selectTorrentsToRemove(torrents []models.Torrent, spaceNeeded int64, verbose bool) ([]models.Torrent, error) {
 	// Group torrents by tracker
 	trackerMap := make(map[string][]models.Torrent)
 	for _, t := range torrents {
@@ -163,9 +164,11 @@ func (c *Cleaner) selectTorrentsToRemove(torrents []models.Torrent, spaceNeeded 
 		sort.Sort(models.TorrentsByAge(trackerMap[tracker]))
 	}
 
-	c.logger.Debug("Torrent distribution by tracker:")
-	for tracker, tList := range trackerMap {
-		c.logger.Debugf("  %s: %d torrents", tracker, len(tList))
+	if verbose {
+		c.logger.Debug("Torrent distribution by tracker:")
+		for tracker, tList := range trackerMap {
+			c.logger.Debugf("  %s: %d torrents", tracker, len(tList))
+		}
 	}
 
 	// Select torrents to remove
@@ -192,8 +195,10 @@ func (c *Cleaner) selectTorrentsToRemove(torrents []models.Torrent, spaceNeeded 
 
 		// Check if we can remove this torrent (tracker has more than minimum)
 		if remainingMap[t.NormalizedTracker] <= c.minTorrentsPerTracker {
-			c.logger.Debugf("Cannot remove %s: tracker %s at minimum (%d torrents)", 
-				t.Name, t.NormalizedTracker, remainingMap[t.NormalizedTracker])
+			if verbose {
+				c.logger.Debugf("Cannot remove %s: tracker %s at minimum (%d torrents)",
+					t.Name, t.NormalizedTracker, remainingMap[t.NormalizedTracker])
+			}
 			continue
 		}
 
@@ -202,13 +207,15 @@ func (c *Cleaner) selectTorrentsToRemove(torrents []models.Torrent, spaceNeeded 
 		totalFreed += t.TotalSize
 		remainingMap[t.NormalizedTracker]--
 
-		c.logger.Debugf("Selected for removal: %s (tracker: %s, size: %.2f GB, remaining: %d)",
-			t.Name, t.NormalizedTracker, float64(t.TotalSize)/(1024*1024*1024), 
-			remainingMap[t.NormalizedTracker])
+		if verbose {
+			c.logger.Debugf("Selected for removal: %s (tracker: %s, size: %.2f GB, remaining: %d)",
+				t.Name, t.NormalizedTracker, float64(t.TotalSize)/(1024*1024*1024),
+				remainingMap[t.NormalizedTracker])
+		}
 	}
 
 	// Check if we could free enough space
-	if totalFreed < spaceNeeded {
+	if verbose && totalFreed < spaceNeeded {
 		c.logger.Warnf("Could only free %.2f GB out of %.2f GB needed", 
 			float64(totalFreed)/(1024*1024*1024), 
 			float64(spaceNeeded)/(1024*1024*1024))
@@ -238,7 +245,7 @@ func (c *Cleaner) GetCandidates() ([]*models.Torrent, error) {
 	spaceNeeded := c.minFreeSpace - freeSpace
 
 	// Select torrents to remove (without actually removing them)
-	candidates, err := c.selectTorrentsToRemove(torrents, spaceNeeded)
+	candidates, err := c.selectTorrentsToRemove(torrents, spaceNeeded, false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to select candidates: %w", err)
 	}
@@ -287,14 +294,14 @@ func (c *Cleaner) GetStats() (map[string]interface{}, error) {
 
 	needsCleanup := freeSpace < c.minFreeSpace
 	var spaceToRecover int64 = 0
-	var candidatesCount int = 0
+	candidateIDs := make([]int, 0)
 
-	// Get candidates if cleanup is needed
+	// Reuse the already fetched data instead of calling GetCandidates (avoids extra RPC calls)
 	if needsCleanup {
-		candidates, err := c.GetCandidates()
+		candidates, err := c.selectTorrentsToRemove(torrents, c.minFreeSpace-freeSpace, false)
 		if err == nil {
-			candidatesCount = len(candidates)
 			for _, t := range candidates {
+				candidateIDs = append(candidateIDs, t.ID)
 				spaceToRecover += t.TotalSize
 			}
 		}
@@ -308,7 +315,8 @@ func (c *Cleaner) GetStats() (map[string]interface{}, error) {
 		"total_space_gb":       float64(totalSpace) / (1024 * 1024 * 1024),
 		"tracker_stats":        trackerStats,
 		"needs_cleanup":        needsCleanup,
-		"candidates_count":     candidatesCount,
+		"candidates_count":     len(candidateIDs),
+		"candidate_ids":        candidateIDs,
 		"space_to_recover_gb":  float64(spaceToRecover) / (1024 * 1024 * 1024),
 	}
 
