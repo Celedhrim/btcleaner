@@ -20,7 +20,7 @@ jobs:
         github_token: ${{ secrets.GITHUB_TOKEN }}
         goos: ${{ matrix.goos }}
         goarch: ${{ matrix.goarch }}
-        goversion: "1.25"
+        goversion: "1.27"
         project_path: "./cmd/btcleaner"
         binary_name: "btcleaner"
         md5sum: FALSE

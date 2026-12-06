@@ -27,8 +27,20 @@ type Server struct {
 	logger      *logger.Logger
 	srv         *http.Server
 	upgrader    websocket.Upgrader
-	logClients  map[*websocket.Conn]bool
+	logClients  map[*wsClient]struct{}
 	clientMutex sync.RWMutex
+}
+
+const (
+	wsSendBuffer   = 256
+	wsWriteTimeout = 10 * time.Second
+)
+
+// wsClient is a WebSocket log subscriber. gorilla/websocket allows only one
+// concurrent writer per connection, so all writes go through writeLoop.
+type wsClient struct {
+	conn *websocket.Conn
+	send chan logger.LogEntry
 }
 
 // New creates a new server instance
@@ -48,7 +60,7 @@ func New(port int, webRoot string, version string, cleaner *cleaner.Cleaner, cli
 		client:     client,
 		logger:     log,
 		upgrader:   websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }},
-		logClients: make(map[*websocket.Conn]bool),
+		logClients: make(map[*wsClient]struct{}),
 	}
 }
 
@@ -250,28 +262,17 @@ func (s *Server) handleWebSocketLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	client := &wsClient{conn: conn, send: make(chan logger.LogEntry, wsSendBuffer)}
+
+	// Register before taking the backlog snapshot so no entry is missed;
+	// writeLoop drops live entries already contained in the backlog.
 	s.clientMutex.Lock()
-	s.logClients[conn] = true
+	s.logClients[client] = struct{}{}
 	s.clientMutex.Unlock()
 
+	go client.writeLoop(s.logger.GetLogs())
+
 	s.logger.Debug("New WebSocket client connected")
-
-	// Send existing logs
-	logs := s.logger.GetLogs()
-	for _, log := range logs {
-		if err := conn.WriteJSON(log); err != nil {
-			break
-		}
-	}
-
-	// Keep connection alive and handle close
-	defer func() {
-		s.clientMutex.Lock()
-		delete(s.logClients, conn)
-		s.clientMutex.Unlock()
-		conn.Close()
-		s.logger.Debug("WebSocket client disconnected")
-	}()
 
 	// Read messages (just to detect disconnect)
 	for {
@@ -279,17 +280,55 @@ func (s *Server) handleWebSocketLogs(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+
+	s.clientMutex.Lock()
+	delete(s.logClients, client)
+	close(client.send)
+	s.clientMutex.Unlock()
+	conn.Close()
+
+	s.logger.Debug("WebSocket client disconnected")
 }
 
-// BroadcastLog broadcasts a log entry to all connected WebSocket clients
+// writeLoop sends the log backlog then live entries; it is the only writer on the connection
+func (c *wsClient) writeLoop(backlog []logger.LogEntry) {
+	var lastSeq uint64
+	for _, entry := range backlog {
+		if err := c.write(entry); err != nil {
+			c.conn.Close()
+			return
+		}
+		lastSeq = entry.Seq
+	}
+
+	for entry := range c.send {
+		if entry.Seq <= lastSeq {
+			continue
+		}
+		if err := c.write(entry); err != nil {
+			c.conn.Close()
+			return
+		}
+	}
+}
+
+func (c *wsClient) write(entry logger.LogEntry) error {
+	c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+	return c.conn.WriteJSON(entry)
+}
+
+// BroadcastLog broadcasts a log entry to all connected WebSocket clients.
+// It never blocks and must not log itself, as it runs inside the logger hook.
 func (s *Server) BroadcastLog(log logger.LogEntry) {
 	s.clientMutex.RLock()
 	defer s.clientMutex.RUnlock()
 
 	for client := range s.logClients {
-		err := client.WriteJSON(log)
-		if err != nil {
-			s.logger.Debugf("Failed to send log to WebSocket client: %v", err)
+		select {
+		case client.send <- log:
+		default:
+			// Client too slow: drop it, the browser reconnects and gets a fresh backlog
+			client.conn.Close()
 		}
 	}
 }

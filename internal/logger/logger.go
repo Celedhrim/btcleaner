@@ -20,6 +20,7 @@ type Logger struct {
 	bufferMu  sync.RWMutex
 	maxLines  int
 	callback  LogCallback
+	seq       uint64
 }
 
 // LogEntry represents a single log entry
@@ -27,6 +28,8 @@ type LogEntry struct {
 	Timestamp time.Time `json:"timestamp"`
 	Level     string    `json:"level"`
 	Message   string    `json:"message"`
+	// Seq is a monotonically increasing sequence number, used to deduplicate entries
+	Seq uint64 `json:"-"`
 }
 
 // New creates a new logger
@@ -68,6 +71,8 @@ func (l *Logger) Fire(entry *logrus.Entry) error {
 	}
 
 	l.bufferMu.Lock()
+	l.seq++
+	logEntry.Seq = l.seq
 	l.buffer = append(l.buffer, logEntry)
 
 	// Keep only last maxLines entries

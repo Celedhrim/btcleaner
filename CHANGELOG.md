@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.1.0 (2026-12-06)
+
+### 🐛 Bug Fixes
+- **Private tracker detection**: Torrents are now classified using the torrent `private` flag (Transmission `isPrivate`) instead of the number of trackers. Private torrents with backup announce URLs are no longer grouped as `public-tracker`.
+- **Web UI XSS**: Torrent names, tracker names and history entries are now HTML-escaped everywhere in the dashboard.
+- **Delete button**: Deleting a torrent whose name contains quotes no longer breaks.
+- **Logs memory growth**: The live log view is capped to the latest 500 entries and no longer duplicates entries after a WebSocket reconnection.
+- **WebSocket reconnection**: Only one reconnection attempt is scheduled at a time.
+- **Redundant reloads**: Highlighting cleanup candidates no longer re-downloads the whole torrent list every 10 seconds.
+- **Mobile layout**: Wide dashboard cards no longer overflow on small screens.
+- **WebSocket concurrent writes**: Each log client now has a dedicated writer goroutine with a buffered queue (gorilla/websocket supports a single concurrent writer). Slow clients no longer block logging and are disconnected instead; the backlog/live handover is deduplicated.
+- **Log spam**: Dashboard polling (`/api/stats`, `/api/candidates`) no longer emits candidate-selection debug/warning logs every 10 seconds; they are only logged during actual cleanup runs.
+- **Transmission client race**: The RPC session ID is now protected against concurrent access, and the 409 session handshake is retried only once.
+
+### ✨ Enhancements
+- **Web UI refresh**: Modernized dashboard with automatic dark mode, free-space gauge (relative to the configured minimum), toast notifications instead of blocking alerts.
+- **Torrent table**: Sortable columns (name, tracker, size, added date), name search and tracker filter, private 🔒 / public 🌐 tracker badges.
+- **Polling**: Auto-refresh pauses while the browser tab is hidden and catches up when it becomes visible again.
+- **Torrent model**: Added `isPrivate` field to torrent data exposed by the API.
+- **Stats API**: `/api/stats` now includes `candidate_ids`, so the dashboard no longer needs a separate `/api/candidates` request.
+- **Tracker domain parsing**: Tracker domains are now extracted with a proper URL parser (handles ports and case consistently).
+
+### 🔧 Maintenance
+- Updated to Go 1.27 (go.mod, Dockerfile, release workflow)
+- Updated dependencies (logrus v1.10.2, pflag v1.1.0, golang.org/x/sys v0.50.0, golang.org/x/text v0.44.0, …)
+
+---
+
 ## v1.0.2 (2026-01-30)
 
 ### 🐛 Bug Fixes

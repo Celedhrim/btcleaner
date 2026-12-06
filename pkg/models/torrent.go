@@ -11,6 +11,7 @@ type Torrent struct {
 	TotalSize    int64     `json:"totalSize"`
 	Trackers     []string  `json:"trackers"`
 	NormalizedTracker string `json:"normalizedTracker"`
+	IsPrivate    bool      `json:"isPrivate"`
 	Status       int       `json:"status"`
 	PercentDone  float64   `json:"percentDone"`
 }

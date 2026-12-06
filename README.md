@@ -163,9 +163,13 @@ Then run:
 
 ### Tracker Normalization
 
-- **Single tracker**: Uses the tracker domain (e.g., `tracker.example.com`)
-- **Multiple trackers**: Grouped as `public-tracker`
-- **Unknown**: Labeled as `unknown`
+Detection relies on the torrent's `private` flag (Transmission `isPrivate` field):
+
+- **Private torrent**: Uses the domain of its first tracker (e.g., `tracker.example.com`), even if backup trackers are listed
+- **Public torrent**: Grouped as `public-tracker`
+- **No tracker**: Labeled as `unknown`
+
+If the private flag is not reported by Transmission, a torrent with multiple trackers is treated as public.
 
 ### Minimum Torrents Constraint
 
@@ -242,7 +246,7 @@ Set log level with `-l debug` for detailed information.
 
 ## Requirements
 
-- Go 1.25+ (for building)
+- Go 1.27+ (for building)
 - Transmission 2.x or 3.x
 - Network access to Transmission RPC
 
